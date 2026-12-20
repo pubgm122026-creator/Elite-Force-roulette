@@ -1,142 +1,47 @@
-const express = require("express");
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
+const express = require('express');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
-app.use(express.json({ limit: "32kb" }));
-app.use(express.static(path.join(__dirname, "public")));
-
-const PORT = Number(process.env.PORT || 3000);
-const BOT_TOKEN = process.env.BOT_TOKEN || "";
-const ADMIN_TELEGRAM_ID = String(process.env.ADMIN_TELEGRAM_ID || "");
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "database.json");
-
-const defaultPrizes = [
-  { id: "full6", name: "FULL 6", icon: "🦾", enabled: true, weight: 5, stock: 10, exchangeCost: 1200 },
-  { id: "weapon", name: "Оружие", icon: "🔫", enabled: true, weight: 10, stock: 20, exchangeCost: 700 },
-  { id: "uc60", name: "60 UC", icon: "🪙", enabled: true, weight: 12, stock: 30, exchangeCost: 600 },
-  { id: "butterfly", name: "Нож-бабочка", icon: "🔪", enabled: true, weight: 3, stock: 5, exchangeCost: 2000 },
-  { id: "helmet", name: "Шлем", icon: "🪖", enabled: true, weight: 15, stock: 30, exchangeCost: 350 },
-  { id: "armor", name: "Броня", icon: "🛡️", enabled: true, weight: 15, stock: 30, exchangeCost: 350 },
-  { id: "backpack", name: "Рюкзак", icon: "🎒", enabled: true, weight: 15, stock: 30, exchangeCost: 300 },
-  { id: "coins", name: "100 монет", icon: "🪙", enabled: true, weight: 25, stock: -1, exchangeCost: 0 }
-];
-
-function freshDb() {
-  return { users: {}, prizes: defaultPrizes, wins: [], settings: { dailyLimit: 10, freeSpins: 2, paidSpinCost: 100 } };
-}
-function loadDb() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) {
-      fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-      const db = freshDb(); fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2)); return db;
-    }
-    const db = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    return { ...freshDb(), ...db, users: db.users || {}, prizes: Array.isArray(db.prizes) ? db.prizes : defaultPrizes };
-  } catch (e) {
-    console.error("Database read error:", e.message);
-    return freshDb();
-  }
-}
-let db = loadDb();
-function saveDb() {
-  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-  const temp = DATA_FILE + ".tmp";
-  fs.writeFileSync(temp, JSON.stringify(db, null, 2));
-  fs.renameSync(temp, DATA_FILE);
-}
-function bishkekDay() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bishkek", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-function validateInitData(initData) {
-  if (!BOT_TOKEN) return { ok: false, reason: "BOT_TOKEN is not configured" };
-  if (!initData) return { ok: false, reason: "Telegram initData is missing" };
-  const params = new URLSearchParams(initData);
-  const hash = params.get("hash");
-  if (!hash) return { ok: false, reason: "Telegram hash is missing" };
-  params.delete("hash");
-  const dataCheck = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k,v]) => `${k}=${v}`).join("\n");
-  const secret = crypto.createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
-  const calculated = crypto.createHmac("sha256", secret).update(dataCheck).digest("hex");
-  const a = Buffer.from(calculated, "hex"), b = Buffer.from(hash, "hex");
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: "Telegram signature is invalid" };
-  const authDate = Number(params.get("auth_date") || 0);
-  if (!authDate || Date.now()/1000 - authDate > 86400) return { ok: false, reason: "Telegram session expired" };
-  let user;
-  try { user = JSON.parse(params.get("user") || "{}"); } catch { return { ok: false, reason: "Invalid Telegram user" }; }
-  if (!user.id) return { ok: false, reason: "Telegram user ID is missing" };
-  return { ok: true, user };
-}
-function getIdentity(req) {
-  const initData = req.get("x-telegram-init-data") || "";
-  const verified = validateInitData(initData);
-  if (verified.ok) return { id: String(verified.user.id), firstName: verified.user.first_name || "Игрок", username: verified.user.username || "" };
-  if (!BOT_TOKEN && process.env.NODE_ENV !== "production") {
-    const id = String(req.get("x-demo-user") || "demo-10001");
-    return { id, firstName: "Тестовый игрок", username: "demo" };
-  }
-  return null;
-}
-function ensureUser(identity) {
-  if (!db.users[identity.id]) db.users[identity.id] = { id: identity.id, firstName: identity.firstName, username: identity.username, coins: 2850, day: bishkekDay(), spins: 0, inventory: [], history: [] };
-  const user = db.users[identity.id];
-  if (user.day !== bishkekDay()) { user.day = bishkekDay(); user.spins = 0; }
-  user.firstName = identity.firstName || user.firstName;
-  user.username = identity.username || user.username;
-  return user;
-}
-function auth(req, res, next) {
-  const identity = getIdentity(req);
-  if (!identity) return res.status(401).json({ error: "Откройте приложение через Telegram-бота. Проверьте BOT_TOKEN и Mini App URL." });
-  req.identity = identity; req.user = ensureUser(identity); next();
-}
-function isAdmin(req) { return ADMIN_TELEGRAM_ID && req.identity.id === ADMIN_TELEGRAM_ID; }
-function weightedPrize() {
-  const available = db.prizes.filter(p => p.enabled && (p.stock === -1 || p.stock > 0) && p.weight > 0);
-  const total = available.reduce((s,p) => s + p.weight, 0);
-  if (!total) return null;
-  let n = Math.random() * total;
-  for (const p of available) { n -= p.weight; if (n <= 0) return p; }
-  return available[available.length - 1];
-}
-app.get("/health", (_req,res) => res.json({ ok: true, service: "elite-force-roulette", time: new Date().toISOString() }));
-app.get("/api/me", auth, (req,res) => {
-  saveDb();
-  res.json({ user: { id: req.user.id, firstName: req.user.firstName, username: req.user.username, coins: req.user.coins, spins: req.user.spins, dailyLimit: db.settings.dailyLimit, freeSpins: db.settings.freeSpins, paidSpinCost: db.settings.paidSpinCost }, prizes: db.prizes.filter(p => p.enabled).map(({id,name,icon,stock,exchangeCost}) => ({id,name,icon,stock,exchangeCost})), wins: db.wins.slice(0,12).map(w => ({...w, player: w.userId === req.user.id ? "Вы" : "Игрок***"})) });
-});
-app.post("/api/spin", auth, (req,res) => {
-  const user = req.user, settings = db.settings;
-  if (user.spins >= settings.dailyLimit) return res.status(400).json({ error: "Дневной лимит прокруток исчерпан." });
-  const cost = user.spins < settings.freeSpins ? 0 : settings.paidSpinCost;
-  if (user.coins < cost) return res.status(400).json({ error: "Недостаточно монет." });
-  const prize = weightedPrize();
-  if (!prize) return res.status(503).json({ error: "Сейчас нет доступных призов." });
-  user.coins -= cost; user.spins += 1;
-  if (prize.stock > 0) prize.stock -= 1;
-  const win = { id: crypto.randomUUID(), userId: user.id, prizeId: prize.id, prizeName: prize.name, icon: prize.icon, createdAt: new Date().toISOString() };
-  user.inventory.unshift({ ...win, status: "Ожидает выдачи" });
-  user.history.unshift(win); db.wins.unshift(win); db.wins = db.wins.slice(0,100);
-  if (prize.id === "coins") user.coins += 100;
-  saveDb();
-  res.json({ win: { name: prize.name, icon: prize.icon }, coins: user.coins, spins: user.spins, dailyLimit: settings.dailyLimit, cost });
-});
-app.get("/api/inventory", auth, (req,res) => res.json({ inventory: req.user.inventory || [] }));
-app.get("/api/admin", auth, (req,res) => {
-  if (!isAdmin(req)) return res.status(403).json({ error: "Доступ запрещён." });
-  res.json({ prizes: db.prizes, settings: db.settings, usersCount: Object.keys(db.users).length, recentWins: db.wins.slice(0,50) });
-});
-app.patch("/api/admin/prizes/:id", auth, (req,res) => {
-  if (!isAdmin(req)) return res.status(403).json({ error: "Доступ запрещён." });
-  const p = db.prizes.find(x => x.id === req.params.id);
-  if (!p) return res.status(404).json({ error: "Приз не найден." });
-  for (const key of ["enabled","weight","stock","exchangeCost","name","icon"]) if (req.body[key] !== undefined) p[key] = req.body[key];
-  saveDb(); res.json({ ok: true, prize: p });
-});
-app.patch("/api/admin/settings", auth, (req,res) => {
-  if (!isAdmin(req)) return res.status(403).json({ error: "Доступ запрещён." });
-  for (const key of ["dailyLimit","freeSpins","paidSpinCost"]) if (Number.isFinite(Number(req.body[key]))) db.settings[key] = Number(req.body[key]);
-  saveDb(); res.json({ ok: true, settings: db.settings });
-});
-app.get("*", (_req,res) => res.sendFile(path.join(__dirname, "public", "index.html")));
-app.listen(PORT, () => console.log(`Elite Force Roulette listening on ${PORT}`));
+app.use(express.json({limit:'32kb'}));
+app.use(express.static(path.join(__dirname,'public')));
+const PORT=Number(process.env.PORT||3000), BOT_TOKEN=process.env.BOT_TOKEN||'', ADMIN_TELEGRAM_ID=String(process.env.ADMIN_TELEGRAM_ID||process.env.ADMIN_ID||''), DATA_FILE=process.env.DATA_FILE||path.join(__dirname,'database.json');
+const CHANNEL_ID=process.env.CHANNEL_ID||'', CHANNEL_URL=process.env.CHANNEL_URL||'';
+const defaultPrizes=[
+{id:'full6',name:'FULL 6',icon:'🦾',enabled:true,weight:5,stock:10,exchangeCost:1200},
+{id:'weapon',name:'Оружие',icon:'🎯',enabled:true,weight:10,stock:20,exchangeCost:700},
+{id:'uc60',name:'60 UC',icon:'🪙',enabled:true,weight:12,stock:30,exchangeCost:600},
+{id:'butterfly',name:'Бабочка',icon:'🗡️',enabled:true,weight:3,stock:5,exchangeCost:2000},
+{id:'helmet',name:'Шлем',icon:'🪖',enabled:true,weight:15,stock:30,exchangeCost:350},
+{id:'armor',name:'Броня',icon:'🛡️',enabled:true,weight:15,stock:30,exchangeCost:350},
+{id:'backpack',name:'Рюкзак',icon:'🎒',enabled:true,weight:15,stock:30,exchangeCost:300},
+{id:'coins',name:'100 монет',icon:'🪙',enabled:true,weight:25,stock:-1,exchangeCost:0}];
+const defaultTasks=[{id:'channel',title:'Подписаться на Telegram-канал',description:'Подпишитесь на канал и подтвердите подписку.',reward:100,type:'channel',enabled:true}];
+function freshDb(){return {users:{},prizes:defaultPrizes,tasks:defaultTasks,wins:[],settings:{dailyLimit:10,freeSpins:2,paidSpinCost:100,referrerReward:70,invitedReward:35,dailyGift:50}}}
+function loadDb(){try{fs.mkdirSync(path.dirname(DATA_FILE),{recursive:true});if(!fs.existsSync(DATA_FILE)){const d=freshDb();fs.writeFileSync(DATA_FILE,JSON.stringify(d,null,2));return d;}const old=JSON.parse(fs.readFileSync(DATA_FILE,'utf8'));return {...freshDb(),...old,users:old.users||{},prizes:Array.isArray(old.prizes)?old.prizes:defaultPrizes,tasks:Array.isArray(old.tasks)?old.tasks:defaultTasks,settings:{...freshDb().settings,...old.settings}};}catch(e){console.error('DB read:',e.message);return freshDb()}}
+let db=loadDb();function saveDb(){fs.mkdirSync(path.dirname(DATA_FILE),{recursive:true});const tmp=DATA_FILE+'.tmp';fs.writeFileSync(tmp,JSON.stringify(db,null,2));fs.renameSync(tmp,DATA_FILE)}
+const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bishkek',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+function validateInitData(raw){if(!BOT_TOKEN||!raw)return null;const p=new URLSearchParams(raw),hash=p.get('hash');if(!hash)return null;p.delete('hash');const check=[...p.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');const secret=crypto.createHmac('sha256','WebAppData').update(BOT_TOKEN).digest();const calc=crypto.createHmac('sha256',secret).update(check).digest('hex');const a=Buffer.from(calc,'hex'),b=Buffer.from(hash,'hex');if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return null;const ts=Number(p.get('auth_date')||0);if(!ts||Date.now()/1000-ts>86400)return null;try{const u=JSON.parse(p.get('user')||'{}');return u.id?u:null}catch{return null}}
+function identity(req){const u=validateInitData(req.get('x-telegram-init-data')||'');if(u)return {id:String(u.id),firstName:u.first_name||'Игрок',username:u.username||''};if(!BOT_TOKEN&&process.env.NODE_ENV!=='production')return {id:String(req.get('x-demo-user')||'demo-10001'),firstName:'Тестовый игрок',username:'demo'};return null}
+function ensureUser(i){if(!db.users[i.id])db.users[i.id]={id:i.id,firstName:i.firstName,username:i.username,coins:2850,day:day(),spins:0,inventory:[],history:[],completedTasks:[],lastGift:null,referrerId:null};const u=db.users[i.id];if(u.day!==day()){u.day=day();u.spins=0;}u.inventory ||= [];u.completedTasks ||= [];u.history ||= [];u.coins=Number(u.coins)||0;u.firstName=i.firstName||u.firstName;u.username=i.username||u.username;return u}
+function auth(req,res,next){const i=identity(req);if(!i)return res.status(401).json({error:'Откройте приложение через Telegram-бота. Проверьте BOT_TOKEN и ссылку Mini App.'});req.identity=i;req.user=ensureUser(i);next()}
+const admin=req=>ADMIN_TELEGRAM_ID&&req.identity.id===ADMIN_TELEGRAM_ID;
+function choosePrize(){const pool=db.prizes.filter(p=>p.enabled&&(p.stock===-1||p.stock>0)&&Number(p.weight)>0),total=pool.reduce((s,p)=>s+Number(p.weight),0);if(!total)return null;let n=Math.random()*total;for(const p of pool){n-=Number(p.weight);if(n<=0)return p;}return pool.at(-1)}
+async function telegram(method,params){if(!BOT_TOKEN)throw Error('BOT_TOKEN не настроен');const r=await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(params)});const d=await r.json();if(!d.ok)throw Error(d.description||'Telegram API error');return d.result}
+app.get('/health',(_,r)=>r.json({ok:true,service:'elite-force-roulette'}));
+app.get('/api/me',auth,(req,res)=>{saveDb();const u=req.user;res.json({user:{id:u.id,firstName:u.firstName,username:u.username,coins:u.coins,spins:u.spins,dailyLimit:db.settings.dailyLimit,freeSpins:db.settings.freeSpins,paidSpinCost:db.settings.paidSpinCost,lastGift:u.lastGift},prizes:db.prizes.filter(p=>p.enabled).map(({id,name,icon,stock,exchangeCost})=>({id,name,icon,stock,exchangeCost})),wins:db.wins.slice(0,12).map(w=>({...w,player:w.userId===u.id?'Вы':'Игрок***'})),tasks:db.tasks.filter(t=>t.enabled),channelUrl:CHANNEL_URL,config:{channelReady:!!(CHANNEL_ID&&BOT_TOKEN),admin:admin(req)}})});
+app.post('/api/spin',auth,(req,res)=>{const u=req.user,s=db.settings;if(u.spins>=s.dailyLimit)return res.status(400).json({error:'Дневной лимит прокруток исчерпан.'});const cost=u.spins<s.freeSpins?0:s.paidSpinCost;if(u.coins<cost)return res.status(400).json({error:'Недостаточно монет.'});const p=choosePrize();if(!p)return res.status(503).json({error:'Нет доступных призов.'});u.coins-=cost;u.spins++;if(p.stock>0)p.stock--;const w={id:crypto.randomUUID(),userId:u.id,prizeId:p.id,prizeName:p.name,icon:p.icon,createdAt:new Date().toISOString()};u.inventory.unshift({...w,status:'Ожидает выдачи'});u.history.unshift(w);db.wins.unshift(w);db.wins=db.wins.slice(0,100);if(p.id==='coins')u.coins+=100;saveDb();res.json({win:{id:p.id,name:p.name,icon:p.icon},coins:u.coins,spins:u.spins,dailyLimit:s.dailyLimit,cost})});
+app.get('/api/inventory',auth,(req,res)=>res.json({inventory:req.user.inventory}));
+app.post('/api/exchange/:id',auth,(req,res)=>{const p=db.prizes.find(x=>x.id===req.params.id&&x.enabled);if(!p)return res.status(404).json({error:'Приз не найден'});if(p.exchangeCost<=0)return res.status(400).json({error:'Этот приз нельзя обменять'});if(p.stock===0)return res.status(400).json({error:'Приз закончился'});if(req.user.coins<p.exchangeCost)return res.status(400).json({error:'Недостаточно монет'});req.user.coins-=p.exchangeCost;if(p.stock>0)p.stock--;const item={id:crypto.randomUUID(),prizeId:p.id,prizeName:p.name,icon:p.icon,status:'Ожидает выдачи',createdAt:new Date().toISOString(),source:'exchange'};req.user.inventory.unshift(item);saveDb();res.json({ok:true,coins:req.user.coins,item})});
+app.post('/api/daily-gift',auth,(req,res)=>{const u=req.user,now=Date.now();if(u.lastGift&&now-u.lastGift<86400000)return res.status(400).json({error:'Подарок можно получить раз в 24 часа.'});u.coins+=db.settings.dailyGift;u.lastGift=now;saveDb();res.json({ok:true,coins:u.coins,reward:db.settings.dailyGift})});
+app.post('/api/tasks/:id/claim',auth,async(req,res)=>{const t=db.tasks.find(x=>x.id===req.params.id&&x.enabled);if(!t)return res.status(404).json({error:'Задание не найдено'});if(req.user.completedTasks.includes(t.id))return res.status(400).json({error:'Задание уже выполнено'});if(t.type==='channel'){if(!CHANNEL_ID||!BOT_TOKEN)return res.status(503).json({error:'Администратору нужно настроить CHANNEL_ID и BOT_TOKEN в Render.'});try{const m=await telegram('getChatMember',{chat_id:CHANNEL_ID,user_id:Number(req.user.id)});if(['left','kicked'].includes(m.status))return res.status(400).json({error:'Подписка не найдена. Подпишитесь и повторите проверку.'});}catch(e){return res.status(400).json({error:`Не удалось проверить подписку: ${e.message}. Добавьте бота администратором канала.`})}}req.user.completedTasks.push(t.id);req.user.coins+=Number(t.reward)||0;saveDb();res.json({ok:true,reward:t.reward,coins:req.user.coins})});
+app.post('/api/referral/activate',auth,(req,res)=>{const rid=String(req.body.referrerId||'');if(!rid||rid===req.user.id)return res.status(400).json({error:'Некорректный пригласительный код'});if(req.user.referrerId)return res.status(400).json({error:'Реферал уже закреплён'});const ref=db.users[rid];if(!ref)return res.status(404).json({error:'Пригласивший пользователь ещё не зарегистрирован'});req.user.referrerId=rid;ref.coins+=Number(db.settings.referrerReward);req.user.coins+=Number(db.settings.invitedReward);saveDb();res.json({ok:true,coins:req.user.coins})});
+app.get('/api/profile',auth,(req,res)=>res.json({user:req.user,referralLink:process.env.BOT_USERNAME?`https://t.me/${process.env.BOT_USERNAME}?start=${req.user.id}`:null,referrals:Object.values(db.users).filter(x=>x.referrerId===req.user.id).length}));
+app.get('/api/admin',auth,(req,res)=>{if(!admin(req))return res.status(403).json({error:'Доступ запрещён'});res.json({prizes:db.prizes,tasks:db.tasks,settings:db.settings,usersCount:Object.keys(db.users).length,recentWins:db.wins.slice(0,50)})});
+app.patch('/api/admin/prizes/:id',auth,(req,res)=>{if(!admin(req))return res.status(403).json({error:'Доступ запрещён'});const p=db.prizes.find(x=>x.id===req.params.id);if(!p)return res.status(404).json({error:'Приз не найден'});for(const k of ['enabled','weight','stock','exchangeCost','name','icon'])if(req.body[k]!==undefined)p[k]=req.body[k];saveDb();res.json({ok:true,prize:p})});
+app.patch('/api/admin/settings',auth,(req,res)=>{if(!admin(req))return res.status(403).json({error:'Доступ запрещён'});for(const k of ['dailyLimit','freeSpins','paidSpinCost','referrerReward','invitedReward','dailyGift'])if(Number.isFinite(Number(req.body[k])))db.settings[k]=Number(req.body[k]);saveDb();res.json({ok:true,settings:db.settings})});
+app.post('/api/admin/tasks',auth,(req,res)=>{if(!admin(req))return res.status(403).json({error:'Доступ запрещён'});const {title,description,reward,type}=req.body;if(!title||!['channel','manual'].includes(type))return res.status(400).json({error:'Укажите название и тип задания'});const t={id:crypto.randomUUID(),title:String(title).slice(0,100),description:String(description||''),reward:Math.max(0,Number(reward)||0),type,enabled:true};db.tasks.push(t);saveDb();res.json({task:t})});
+app.patch('/api/admin/tasks/:id',auth,(req,res)=>{if(!admin(req))return res.status(403).json({error:'Доступ запрещён'});const t=db.tasks.find(x=>x.id===req.params.id);if(!t)return res.status(404).json({error:'Задание не найдено'});for(const k of ['title','description','reward','enabled'])if(req.body[k]!==undefined)t[k]=req.body[k];saveDb();res.json({task:t})});
+app.get('*',(_,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
+app.listen(PORT,()=>console.log(`Elite Force Roulette listening on ${PORT}`));
