@@ -1,47 +1,36 @@
-const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const root = path.join(__dirname, 'public');
-const types = {'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.jpg':'image/jpeg','.svg':'image/svg+xml'};
-const claimed = new Set();
-function send(res,status,data){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
-function readBody(req){return new Promise((resolve,reject)=>{let raw='';req.on('data',c=>{raw+=c;if(raw.length>16384)reject(new Error('Request too large'));});req.on('end',()=>{try{resolve(JSON.parse(raw||'{}'));}catch{reject(new Error('Invalid JSON'));}});req.on('error',reject);});}
-function verifyInitData(initData,botToken){
-  if(!initData)throw new Error('Открой рулетку через Telegram, чтобы проверить подписку.');
-  const params=new URLSearchParams(initData),hash=params.get('hash');if(!hash)throw new Error('Telegram не передал данные пользователя.');params.delete('hash');
-  const authDate=Number(params.get('auth_date'));if(!authDate||Math.abs(Date.now()/1000-authDate)>86400)throw new Error('Сессия Telegram устарела. Перезапусти приложение.');
-  const dataCheck=[...params.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');
-  const secret=crypto.createHmac('sha256','WebAppData').update(botToken).digest();
-  const calculated=crypto.createHmac('sha256',secret).update(dataCheck).digest('hex');
-  const a=Buffer.from(calculated,'hex'),b=Buffer.from(hash,'hex');if(a.length!==b.length||!crypto.timingSafeEqual(a,b))throw new Error('Не удалось подтвердить данные Telegram. Перезапусти приложение.');
-  let user;try{user=JSON.parse(params.get('user')||'{}');}catch{}if(!user?.id)throw new Error('Не найден Telegram ID.');return String(user.id);
-}
-const server = http.createServer(async(req,res)=>{
-  const pathname = decodeURIComponent((req.url || '/').split('?')[0]);
-  if(pathname==='/api/telegram/check-subscription'&&req.method==='POST'){
-    try{
-      const botToken=process.env.BOT_TOKEN,channelId=process.env.CHANNEL_ID||'@chronopubgmobile';
-      if(!botToken) return send(res,503,{ok:false,error:'Проверка пока не настроена: добавь BOT_TOKEN в переменные Render.'});
-      const body=await readBody(req),userId=verifyInitData(body.initData,botToken),claimKey=`${userId}:channel`;
-      if(claimed.has(claimKey))return send(res,409,{ok:false,error:'Награда за подписку уже была получена.'});
-      const tgResponse=await fetch(`https://api.telegram.org/bot${botToken}/getChatMember?chat_id=${encodeURIComponent(channelId)}&user_id=${encodeURIComponent(userId)}`);
-      const tgResult=await tgResponse.json();
-      if(!tgResponse.ok||!tgResult.ok)return send(res,502,{ok:false,error:'Telegram не смог проверить участника. Убедись, что бот добавлен администратором канала.'});
-      const member=tgResult.result,status=member?.status;
-      const subscribed=['creator','administrator','member'].includes(status)||(status==='restricted'&&member.is_member===true);
-      if(!subscribed)return send(res,403,{ok:false,error:'Подписка не найдена. Подпишись на канал и нажми «Проверить подписку» ещё раз.'});
-      claimed.add(claimKey);
-      return send(res,200,{ok:true,reward:100});
-    }catch(e){return send(res,400,{ok:false,error:e.message||'Ошибка проверки подписки.'});}
-  }
-  if (pathname === '/health') { res.writeHead(200, {'content-type':'application/json; charset=utf-8'}); return res.end(JSON.stringify({ok:true,mode:'telegram-subscription-check'})); }
-  const requested = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const file = path.resolve(root, requested);
-  if (!file.startsWith(root + path.sep) && file !== path.join(root,'index.html')) { res.writeHead(403); return res.end('Forbidden'); }
-  fs.readFile(file,(err,data)=>{ if(err){res.writeHead(404,{'content-type':'text/plain; charset=utf-8'});return res.end('Not found');}
-    res.writeHead(200,{'content-type':types[path.extname(file)]||'application/octet-stream','cache-control':'no-store'});res.end(data);
-  });
-});
-const port=Number(process.env.PORT)||3000;
-server.listen(port,'0.0.0.0',()=>console.log(`ELITE FORCE roulette listening on ${port}`));
+const http=require('node:http');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const ROOT=path.join(__dirname,'public');
+const DATA=process.env.DATA_DIR||path.join(__dirname,'data');
+const PORT=Number(process.env.PORT)||3000;
+const BOT=process.env.BOT_TOKEN||process.env.TELEGRAM_BOT_TOKEN||'';
+const CHANNEL=process.env.CHANNEL_ID||'@chronopubgmobile';
+const ADMIN=String(process.env.ADMIN_TELEGRAM_ID||'7838941798');
+const CHANNEL_URL=process.env.CHANNEL_URL||'https://t.me/chronopubgmobile';
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.png':'image/png','.svg':'image/svg+xml'};
+const defaults={prizes:[
+{id:'full6',name:'FULL 6',icon:'🦾',stock:10,exchangeCost:1200,weight:5},{id:'weapon',name:'Оружие',icon:'🎯',stock:20,exchangeCost:700,weight:10},{id:'uc60',name:'60 UC',icon:'🪙',stock:30,exchangeCost:600,weight:12},{id:'butterfly',name:'Бабочка',icon:'🗡️',stock:5,exchangeCost:2000,weight:3},{id:'helmet',name:'Шлем',icon:'🪖',stock:30,exchangeCost:350,weight:15},{id:'armor',name:'Броня',icon:'🛡️',stock:30,exchangeCost:350,weight:15},{id:'backpack',name:'Рюкзак',icon:'🎒',stock:30,exchangeCost:300,weight:15},{id:'coins50',name:'50 монет',icon:'🪙',coinsAmount:50,stock:-1,exchangeCost:0,weight:18},{id:'coins100',name:'100 монет',icon:'🪙',coinsAmount:100,stock:-1,exchangeCost:0,weight:12},{id:'coins150',name:'150 монет',icon:'🪙',coinsAmount:150,stock:-1,exchangeCost:0,weight:7}],
+tasks:[{id:'channel',title:'Подписаться на Telegram-канал',description:'Подпишись на официальный канал ELITE FORCE.',reward:100,type:'channel',channelUrl:CHANNEL_URL,enabled:true}],settings:{dailyLimit:10,freeSpins:2,paidSpinCost:100,dailyGift:50}};
+async function db(name){await fs.mkdir(DATA,{recursive:true});try{return JSON.parse(await fs.readFile(path.join(DATA,name+'.json'),'utf8'));}catch{return {};}}
+async function put(name,obj){await fs.mkdir(DATA,{recursive:true});const f=path.join(DATA,name+'.json'),t=f+'.tmp';await fs.writeFile(t,JSON.stringify(obj));await fs.rename(t,f);}
+function json(res,status,obj){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(obj));}
+async function body(req){let s='';for await(const c of req){s+=c;if(s.length>30000)throw Error('Слишком большой запрос');}return JSON.parse(s||'{}');}
+function verify(initData){if(!BOT)throw Error('На сервере не задан BOT_TOKEN.');if(!initData)throw Error('Открой рулетку через Telegram Mini App.');const p=new URLSearchParams(initData),hash=p.get('hash'),date=Number(p.get('auth_date'));if(!hash||!date||Math.abs(Date.now()/1000-date)>86400)throw Error('Сессия Telegram устарела. Перезапусти приложение.');p.delete('hash');const check=[...p.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');const secret=crypto.createHmac('sha256','WebAppData').update(BOT).digest();const h=crypto.createHmac('sha256',secret).update(check).digest('hex');const a=Buffer.from(h,'hex'),b=Buffer.from(hash,'hex');if(a.length!==b.length||!crypto.timingSafeEqual(a,b))throw Error('Не удалось подтвердить данные Telegram.');const user=JSON.parse(p.get('user')||'{}');if(!user.id)throw Error('Telegram ID не найден.');return user;}
+function day(){return new Date().toLocaleDateString('en-CA');}
+function fresh(u){return {id:String(u.id),firstName:u.first_name||'Игрок',username:u.username||'',coins:250,spins:0,day:day(),inventory:[],completedTasks:[],lastGift:null};}
+async function getUser(u){const all=await db('users'),id=String(u.id);let x=all[id];if(!x)x=all[id]=fresh(u);if(x.day!==day()){x.day=day();x.spins=0;}x.firstName=u.first_name||x.firstName;x.username=u.username||x.username;return {all,x};}
+function weighted(prizes){const list=prizes.filter(p=>p.stock!==0&&Number(p.weight)>0),sum=list.reduce((a,p)=>a+Number(p.weight),0);if(!sum)throw Error('Нет доступных призов.');let r=Math.random()*sum;for(const p of list){r-=Number(p.weight);if(r<0)return p;}return list[list.length-1];}
+async function subscription(id){if(!BOT)throw Error('Проверка подписки не настроена: добавь BOT_TOKEN.');const r=await fetch(`https://api.telegram.org/bot${BOT}/getChatMember?chat_id=${encodeURIComponent(CHANNEL)}&user_id=${encodeURIComponent(id)}`);const d=await r.json();if(!d.ok)throw Error('Telegram не смог проверить подписку. Добавь бота администратором канала.');const m=d.result;return ['creator','administrator','member'].includes(m.status)||(m.status==='restricted'&&m.is_member===true);}
+async function handle(req,res){const url=new URL(req.url,'http://localhost');if(url.pathname==='/health')return json(res,200,{ok:true});if(url.pathname.startsWith('/api/')){try{if(req.method!=='POST')return json(res,405,{error:'Используй POST'});const b=await body(req),u=verify(b.initData),id=String(u.id);const {all,x}=await getUser(u);const config=defaults.settings;const savedConfig=await db('config');const prizes=savedConfig.prizes||defaults.prizes;let result;
+if(url.pathname==='/api/me'){result={user:{...x,dailyLimit:config.dailyLimit,freeSpins:config.freeSpins,paidSpinCost:config.paidSpinCost,dailyGift:config.dailyGift},prizes,tasks:defaults.tasks.filter(t=>t.enabled),wins:(x.inventory||[]).slice(0,12).map(i=>({player:'Вы',prizeName:i.prizeName,icon:i.icon})),channelUrl:CHANNEL_URL,config:{admin:id===ADMIN}};}
+else if(url.pathname==='/api/profile'){result={user:x,referralLink:null,referrals:0};}
+else if(url.pathname==='/api/daily-gift'){if(x.lastGift&&Date.now()-x.lastGift<86400000)throw Error('Подарок можно получить раз в 24 часа.');x.coins+=config.dailyGift;x.lastGift=Date.now();result={ok:true,coins:x.coins,reward:config.dailyGift};}
+else if(url.pathname==='/api/spin'){if(x.spins>=config.dailyLimit)throw Error('Дневной лимит прокруток исчерпан.');const cost=x.spins<config.freeSpins?0:config.paidSpinCost;if(x.coins<cost)throw Error('Недостаточно монет.');const p=weighted(prizes);if(cost)x.coins-=cost;x.spins++;if(p.stock>0)p.stock--;await put('config',{prizes});let code=null;if(!p.coinsAmount){code='EF-'+crypto.randomBytes(4).toString('hex').toUpperCase();}const item={id:crypto.randomUUID(),prizeId:p.id,prizeName:p.name,icon:p.icon,createdAt:new Date().toISOString(),source:'spin',status:p.coinsAmount?'Начислено':'Ожидает проверки',code,expiresAt:code?Date.now()+10*86400000:null};x.inventory.unshift(item);if(p.coinsAmount)x.coins+=Number(p.coinsAmount);result={win:{id:p.id,name:p.name,icon:p.icon,code},coins:x.coins,spins:x.spins,dailyLimit:config.dailyLimit,cost};}
+else if(url.pathname.startsWith('/api/exchange/')){const pid=decodeURIComponent(url.pathname.split('/').pop()),p=prizes.find(v=>v.id===pid);if(!p||!p.exchangeCost)throw Error('Этот приз нельзя обменять.');if(p.stock===0)throw Error('Приз закончился.');if(x.coins<p.exchangeCost)throw Error('Недостаточно монет.');x.coins-=p.exchangeCost;if(p.stock>0)p.stock--;await put('config',{prizes});const code='EF-'+crypto.randomBytes(4).toString('hex').toUpperCase();const item={id:crypto.randomUUID(),prizeId:p.id,prizeName:p.name,icon:p.icon,createdAt:new Date().toISOString(),source:'exchange',status:'Ожидает проверки',code,expiresAt:Date.now()+10*86400000};x.inventory.unshift(item);result={ok:true,coins:x.coins,item};}
+else if(url.pathname.startsWith('/api/tasks/')&&url.pathname.endsWith('/claim')){const taskId=decodeURIComponent(url.pathname.split('/')[3]);const task=defaults.tasks.find(t=>t.id===taskId);if(!task)throw Error('Задание не найдено.');if(x.completedTasks.includes(taskId))throw Error('Награда уже получена.');if(!(await subscription(id)))return json(res,403,{error:'Подписка не найдена. Подпишись и проверь ещё раз.'});x.coins+=task.reward;x.completedTasks.push(taskId);result={ok:true,reward:task.reward,coins:x.coins};}
+else return json(res,404,{error:'Неизвестный запрос'});all[id]=x;await put('users',all);return json(res,200,result);
+}catch(e){return json(res,400,{error:e.message||'Ошибка сервера'});}}
+let requested=decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname),file=path.resolve(ROOT,'.'+requested);if(!file.startsWith(ROOT+path.sep)&&file!==path.join(ROOT,'index.html')){res.writeHead(403);return res.end('Forbidden');}try{const data=await fs.readFile(file);res.writeHead(200,{'content-type':MIME[path.extname(file)]||'application/octet-stream','cache-control':'no-store'});res.end(data);}catch{res.writeHead(404);res.end('Not found');}}
+http.createServer((req,res)=>handle(req,res).catch(()=>json(res,500,{error:'Ошибка сервера'}))).listen(PORT,'0.0.0.0',()=>console.log(`ELITE FORCE ROULETTE on ${PORT}`));
