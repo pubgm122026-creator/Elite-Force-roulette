@@ -1,61 +1,12 @@
-const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
-const $ = id => document.getElementById(id);
-let state = null, busy = false, demoId = "demo-10001";
-const headers = () => {
-  const h = { "Content-Type": "application/json" };
-  if (tg?.initData) h["X-Telegram-Init-Data"] = tg.initData;
-  else h["X-Demo-User"] = demoId;
-  return h;
-};
-async function api(url, options={}) {
-  const res = await fetch(url, { ...options, headers: { ...headers(), ...(options.headers||{}) } });
-  const data = await res.json().catch(()=>({}));
-  if (!res.ok) throw new Error(data.error || `Ошибка сервера ${res.status}`);
-  return data;
-}
-function toast(msg) { const el=$("toast"); el.textContent=msg; el.classList.add("show"); setTimeout(()=>el.classList.remove("show"),2600); }
-function card(p) { return `<div class="prize"><span class="ico">${p.icon}</span><b>${p.name}</b></div>`; }
-function render() {
-  if (!state) return;
-  $("coins").textContent = Number(state.user.coins).toLocaleString("ru-RU");
-  $("username").textContent = state.user.firstName || "Игрок";
-  const left = Math.max(0, state.user.dailyLimit-state.user.spins);
-  $("attempts").textContent = `Осталось попыток: ${left} из ${state.user.dailyLimit}`;
-  $("spin").textContent = state.user.spins < state.user.freeSpins ? "⟳ КРУТИТЬ" : "⟳ КРУТИТЬ ЗА 100 🪙";
-  $("hint").textContent = state.user.spins < state.user.freeSpins ? "Бесплатные попытки · далее 100 монет" : `Стоимость прокрутки — ${state.user.paidSpinCost} монет`;
-  $("spin").disabled = busy || left===0 || (state.user.spins>=state.user.freeSpins && state.user.coins<state.user.paidSpinCost);
-  $("wins").innerHTML = state.wins.map(w=>`<div class="win"><b>${w.icon} ${w.player}</b>${w.prizeName}</div>`).join("") || "Пока нет выигрышей";
-  $("track").innerHTML = Array.from({length:24},(_,i)=>card(state.prizes[i%state.prizes.length])).join("");
-}
-async function refresh() {
-  try { state = await api("/api/me"); render(); }
-  catch(e) { toast(e.message); $("attempts").textContent = "Не удалось загрузить данные"; }
-}
-async function spin() {
-  if (busy || !state) return;
-  busy = true; $("spin").disabled = true;
-  const track=$("track"), windowEl=document.querySelector(".window");
-  try {
-    // Сервер определяет результат; анимация запускается сразу после ответа, останавливаясь на подтверждённом призе.
-    const result = await api("/api/spin", { method:"POST", body:"{}" });
-    const pool = state.prizes;
-    const idx = Math.max(0, pool.findIndex(p=>p.name===result.win.name));
-    const cards = Array.from(track.children), targetIndex=16+idx;
-    const target=cards[targetIndex] || cards[16];
-    const end=windowEl.clientWidth/2-(target.offsetLeft+target.offsetWidth/2);
-    track.style.transition="none"; track.style.transform="translateX(0)";
-    requestAnimationFrame(()=>requestAnimationFrame(()=>{track.style.transition="transform 4s cubic-bezier(.08,.78,.12,1)";track.style.transform=`translateX(${end}px)`;}));
-    setTimeout(async()=>{ target.classList.add("selected"); busy=false; await refresh(); toast(`Вы выиграли: ${result.win.name}`); },4100);
-  } catch(e) { busy=false; await refresh(); toast(e.message); }
-}
-$("spin").addEventListener("click", spin);
-document.querySelectorAll(".nav button").forEach(b=>b.addEventListener("click",()=>{
-  document.querySelectorAll(".nav button").forEach(x=>x.classList.remove("active")); b.classList.add("active");
-  const tab=b.dataset.tab;
-  if(tab==="home") refresh();
-  else if(tab==="profile") toast(`Ваш Telegram ID: ${state?.user.id || "загрузка"}`);
-  else if(tab==="catalog"||tab==="exchange") toast("Каталог и обменник добавим следующим этапом.");
-  else if(tab==="tasks") toast("Раздел заданий добавим следующим этапом.");
-}));
-refresh();
+const tg=window.Telegram?.WebApp;if(tg){tg.ready();tg.expand()}const $=id=>document.getElementById(id);let state=null,busy=false,profile=null;
+const headers=()=>{const h={'Content-Type':'application/json'};if(tg?.initData)h['X-Telegram-Init-Data']=tg.initData;else h['X-Demo-User']='demo-10001';return h};
+async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{...headers(),...(opt.headers||{})}}),d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||`Ошибка ${r.status}`);return d}function toast(s){const e=$('toast');e.textContent=s;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2800)}const safe=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function prizeCard(p,exchange=false){const out=p.stock===0?'Нет в наличии':p.stock===-1?'Без ограничений':`Остаток: ${p.stock}`;return `<article class="item"><span class="bigico">${safe(p.icon)}</span><b>${safe(p.name)}</b><small>${out}</small>${exchange&&p.exchangeCost>0?`<strong>${p.exchangeCost} 🪙</strong><button data-exchange="${safe(p.id)}" ${p.stock===0?'disabled':''}>Обменять</button>`:''}</article>`}
+function render(){if(!state)return;const u=state.user;$('coins').textContent=Number(u.coins).toLocaleString('ru-RU');$('username').textContent=u.firstName||'Игрок';const left=Math.max(0,u.dailyLimit-u.spins);$('attempts').textContent=`Осталось попыток: ${left} из ${u.dailyLimit}`;$('spin').textContent=u.spins<u.freeSpins?'⟳ КРУТИТЬ':`⟳ КРУТИТЬ ЗА ${u.paidSpinCost} 🪙`;$('hint').textContent=u.spins<u.freeSpins?'Бесплатные попытки · далее платные':'Стоимость прокрутки — '+u.paidSpinCost+' монет';$('spin').disabled=busy||left===0||(u.spins>=u.freeSpins&&u.coins<u.paidSpinCost);$('wins').innerHTML=state.wins.map(w=>`<div class="win"><b>${safe(w.icon)} ${safe(w.player)}</b>${safe(w.prizeName)}</div>`).join('')||'Пока нет выигрышей';$('catalog').innerHTML=state.prizes.map(p=>prizeCard(p)).join('');$('exchange').innerHTML=state.prizes.map(p=>prizeCard(p,true)).join('');$('tasks').innerHTML=state.tasks.map(t=>`<article class="task"><b>${safe(t.title)}</b><p>${safe(t.description)}</p><strong>+${t.reward} 🪙</strong><button data-task="${safe(t.id)}">Проверить и получить</button></article>`).join('')||'Пока нет доступных заданий';$('task-note').textContent=state.config.channelReady?'Подписка проверяется через Telegram.':'Проверка Telegram-канала пока не настроена администратором.';}
+async function refresh(){try{state=await api('/api/me');render();}catch(e){toast(e.message)}}
+function makeTrack(){const pool=state.prizes;return Array.from({length:64},(_,i)=>{const p=pool[i%pool.length];return `<div class="prize" data-prize="${safe(p.id)}"><span class="ico">${safe(p.icon)}</span><b>${safe(p.name)}</b></div>`}).join('')}
+async function spin(){if(busy||!state)return;busy=true;$('spin').disabled=true;const track=$('track'),win=$('view-home .window');try{const result=await api('/api/spin',{method:'POST',body:'{}'});track.style.transition='none';track.style.transform='translateX(0)';track.innerHTML=makeTrack();const all=[...track.children],pool=state.prizes,idx=pool.findIndex(p=>p.id===result.win.id),targetIndex=48+Math.max(0,idx),target=all[targetIndex];const shift=win.clientWidth/2-(target.offsetLeft+target.offsetWidth/2);requestAnimationFrame(()=>requestAnimationFrame(()=>{track.style.transition='transform 5.2s cubic-bezier(.08,.78,.12,1)';track.style.transform=`translateX(${shift}px)`}));setTimeout(async()=>{target.classList.add('selected');busy=false;await refresh();toast(`Вы выиграли: ${result.win.name}`)},5350)}catch(e){busy=false;await refresh();toast(e.message)}}
+async function loadProfile(){try{profile=await api('/api/profile');const u=profile.user;$('profile').innerHTML=`<p><b>${safe(u.firstName)}</b></p><p>Telegram ID: ${safe(u.id)}</p><p>Баланс: <b>${u.coins} 🪙</b></p><p>Приглашено друзей: ${profile.referrals}</p><button id="gift">Получить ежедневный подарок (+50 🪙)</button>${profile.referralLink?`<p>Твоя ссылка:</p><input readonly value="${safe(profile.referralLink)}" id="ref-link"><button id="copy-ref">Скопировать ссылку</button>`:'<p class="muted">Для ссылки приглашения добавьте BOT_USERNAME в Render.</p>'}`;$('gift').onclick=async()=>{try{const d=await api('/api/daily-gift',{method:'POST',body:'{}'});toast(`Получено ${d.reward} монет`);await refresh();loadProfile()}catch(e){toast(e.message)}};if($('copy-ref'))$('copy-ref').onclick=()=>{navigator.clipboard?.writeText(profile.referralLink);toast('Ссылка скопирована')};$('inventory').innerHTML=(u.inventory||[]).map(i=>`<p>${safe(i.icon||'🎁')} <b>${safe(i.prizeName)}</b> — ${safe(i.status)}</p>`).join('')||'Пока нет полученных призов';$('admin').classList.toggle('hidden',!state.config.admin);if(state.config.admin)loadAdmin()}catch(e){toast(e.message)}}
+async function loadAdmin(){try{const d=await api('/api/admin');$('admin').innerHTML=`<h3>АДМИН-ПАНЕЛЬ</h3><p>Игроков: ${d.usersCount}</p><h4>Призы · шанс · остаток · цена обмена</h4>${d.prizes.map(p=>`<div class="adminrow"><b>${safe(p.name)}</b><label>Вес <input type="number" data-field="weight" data-id="${p.id}" value="${p.weight}"></label><label>Остаток <input type="number" data-field="stock" data-id="${p.id}" value="${p.stock}"></label><label>Обмен <input type="number" data-field="exchangeCost" data-id="${p.id}" value="${p.exchangeCost}"></label><button data-save-prize="${p.id}">Сохранить</button></div>`).join('')}<h4>Добавить задание</h4><input id="new-task-title" placeholder="Название задания"><input id="new-task-desc" placeholder="Описание"><input id="new-task-reward" type="number" placeholder="Награда монетами"><button id="add-task">Добавить задание</button><p class="muted">Проверяемые задания поддерживают подписку на канал. Для ручных заданий автоматическая проверка не предусмотрена.</p>`;$('admin').querySelectorAll('[data-save-prize]').forEach(b=>b.onclick=async()=>{const id=b.dataset.savePrize,body={};$('admin').querySelectorAll(`[data-id="${id}"]`).forEach(x=>body[x.dataset.field]=Number(x.value));try{await api('/api/admin/prizes/'+id,{method:'PATCH',body:JSON.stringify(body)});toast('Приз обновлён');await refresh();loadAdmin()}catch(e){toast(e.message)}});$('add-task').onclick=async()=>{try{await api('/api/admin/tasks',{method:'POST',body:JSON.stringify({title:$('new-task-title').value,description:$('new-task-desc').value,reward:Number($('new-task-reward').value),type:'channel'})});toast('Задание добавлено');await refresh();loadAdmin()}catch(e){toast(e.message)}}}catch(e){toast(e.message)}}
+$('spin').onclick=spin;document.querySelectorAll('.nav button').forEach(b=>b.onclick=async()=>{document.querySelectorAll('.nav button').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('[id^="view-"]').forEach(x=>x.classList.add('hidden'));$('view-'+b.dataset.tab).classList.remove('hidden');if(b.dataset.tab==='profile')await loadProfile()});document.addEventListener('click',async e=>{const ex=e.target.closest('[data-exchange]');if(ex){try{await api('/api/exchange/'+ex.dataset.exchange,{method:'POST',body:'{}'});toast('Приз добавлен в инвентарь');await refresh()}catch(x){toast(x.message)}}const task=e.target.closest('[data-task]');if(task){try{const d=await api('/api/tasks/'+task.dataset.task+'/claim',{method:'POST',body:'{}'});toast(`Задание выполнено: +${d.reward} монет`);await refresh()}catch(x){toast(x.message)}}});
+refresh();const startParam=tg?.initDataUnsafe?.start_param;if(startParam)setTimeout(()=>api('/api/referral/activate',{method:'POST',body:JSON.stringify({referrerId:startParam})}).catch(()=>{}),700);
