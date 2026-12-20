@@ -53,12 +53,12 @@ function render(){
  $('task-note').textContent='Нажми «Перейти на канал», подпишись, затем вернись и нажми «Проверить подписку».';$('admin').classList.toggle('hidden',!state.config.admin);
 }
 async function refresh(){state=await api('/api/me');render();}
-function makeTrack(){const pool=state?.prizes||[];if(!pool.length)return '<div class="prize">Нет призов</div>';return Array.from({length:100},(_,i)=>{const pr=pool[i%pool.length];return `<div class="prize" data-prize="${safe(pr.id)}"><span class="ico">${safe(pr.icon)}</span><b>${safe(pr.name)}</b></div>`}).join('');}
+function makeTrack(winner){const pool=state?.prizes||[];if(!pool.length)return '<div class="prize">Нет призов</div>';const winnerPrize=pool.find(p=>p.id===winner?.id)||winner;if(!winnerPrize)throw Error('Выигрышный приз не найден в каталоге.');const stopIndex=75;return Array.from({length:100},(_,i)=>{const pr=i===stopIndex?winnerPrize:pool[(i*7+Math.floor(i/3))%pool.length];return `<div class="prize" data-prize="${safe(pr.id)}"><span class="ico">${safe(pr.icon)}</span><b>${safe(pr.name)}</b></div>`}).join('');}
 async function spin(){
  if(busy||!state)return;busy=true;$('spin').disabled=true;const track=$('track'),windowEl=document.querySelector('#view-home .window');
  if(!track||!windowEl){busy=false;toast('Не найден блок рулетки.');return;}
- try{const result=await api('/api/spin',{method:'POST',body:'{}'});track.style.transition='none';track.style.transform='translateX(0)';track.innerHTML=makeTrack();
-  const all=[...track.children],pool=state.prizes,idx=pool.findIndex(p=>p.id===result.win.id);const targetIndex=72+Math.max(0,idx);const target=all[targetIndex];if(!target)throw Error('Не удалось подготовить ленту рулетки.');
+ try{const result=await api('/api/spin',{method:'POST',body:'{}'});if(!result.win?.id)throw Error('Сервер не вернул выигрышный приз.');track.style.transition='none';track.style.transform='translateX(0)';track.innerHTML=makeTrack(result.win);
+  const all=[...track.children],targetIndex=75,target=all[targetIndex];if(!target||target.dataset.prize!==String(result.win.id))throw Error('Не удалось синхронизировать выигрыш с рулеткой.');
   const shift=windowEl.clientWidth/2-(target.offsetLeft+target.offsetWidth/2);
   requestAnimationFrame(()=>requestAnimationFrame(()=>{track.style.transition='transform 6s cubic-bezier(.08,.78,.12,1)';track.style.transform=`translateX(${shift}px)`;}));
   if(spinTimer)clearTimeout(spinTimer);spinTimer=setTimeout(async()=>{target.classList.add('selected');busy=false;await refresh();toast(`Вы выиграли: ${result.win.name}${result.win.code?` · код ${result.win.code}`:''}`);},6300);
